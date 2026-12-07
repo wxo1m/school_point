@@ -26,7 +26,7 @@
   progress{width:100%;margin-top:12px;accent-color:var(--main)}
   #status:not(:empty){margin-top:10px;font-size:13px;color:var(--sub)}
   .hero{text-align:center}
-  .hero .big{font-size:48px;font-weight:800;line-height:1.2}
+  .hero .big{font-size:36px;font-weight:800;line-height:1.2}
   .tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
   .tile{background:var(--bg);border-radius:12px;padding:10px;font-size:22px;font-weight:700}
   .tile span{display:block;font-size:12px;font-weight:500;color:var(--sub)}
@@ -42,22 +42,47 @@
   .rec button{padding:4px;background:transparent;color:var(--sub)}
   .wide{width:100%;margin-top:12px}
   #wipe{display:block;margin:20px auto 8px;background:transparent;color:var(--sub);font-size:13px}
+  header{position:relative;overflow:hidden;border-radius:24px;padding:24px 20px;color:#fff;background:linear-gradient(135deg,#3457d5,#8b5cf6 60%,#ec6a9c)}
+  header h1,header p{position:relative;max-width:62%}
+  header .sub{color:#ffffffd0}
+  header svg{position:absolute;right:8px;bottom:0;width:132px}
+  h2 span{display:inline-grid;place-items:center;width:30px;height:30px;margin-right:8px;border-radius:10px;background:var(--bg);vertical-align:middle}
+  .donut{width:176px;height:176px;margin:10px auto;border-radius:50%;display:grid;place-items:center}
+  .donut>div{width:136px;height:136px;border-radius:50%;background:var(--card);display:grid;place-content:center}
+  .item{display:grid;grid-template-columns:40px 1fr;gap:12px;align-items:center}
+  .avatar{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:700}
+  .avatar.medal{background:var(--bg);font-size:26px}
+  .months{display:flex;gap:8px;overflow-x:auto;align-items:flex-end}
+  .month{flex:1 0 40px;text-align:center;font-size:12px;color:var(--sub)}
+  .col{height:120px;display:flex;flex-direction:column;justify-content:flex-end;margin:4px auto;width:26px}
+  .col i{display:block;background:linear-gradient(var(--plus),#8b5cf6)}
+  .col i:first-child{background:var(--minus)}
+  .col i:first-child,.col i[style="height:0%"]+i{border-radius:8px 8px 0 0}
 </style>
 </head>
 <body>
 <header>
   <h1>상벌점 통계</h1>
   <p class="sub">누가, 언제, 얼마나 줬는지 한눈에 보기</p>
+  <svg viewBox="0 0 120 100" aria-hidden="true">
+    <rect x="18" y="48" width="84" height="52" rx="4" fill="#fff"/>
+    <path d="M10 52 60 18l50 34z" fill="#ffd166"/>
+    <path d="M60 18V4h18l-5 5 5 5H62" stroke="#fff" stroke-width="3" fill="#ff6b6b"/>
+    <circle cx="60" cy="42" r="8" fill="#fff"/><path d="M60 37v5h4" stroke="#3457d5" stroke-width="2" fill="none"/>
+    <rect x="50" y="74" width="20" height="26" rx="10" fill="#3457d5"/>
+    <g fill="#8fb3ff"><rect x="27" y="60" width="14" height="14" rx="3"/><rect x="79" y="60" width="14" height="14" rx="3"/></g>
+    <path d="m101 6 3 7 8 1-6 5 2 8-7-4-7 4 2-8-6-5 8-1z" fill="#ffd166"/>
+  </svg>
 </header>
 <section>
-  <label class="pick"><b class="plus">상점</b><input type="file" id="plus" accept="image/*,video/*" multiple></label>
-  <label class="pick"><b class="minus">벌점</b><input type="file" id="minus" accept="image/*,video/*" multiple></label>
-  <button id="run" class="primary">분석 시작</button>
+  <label class="pick"><b class="plus">👍 상점</b><input type="file" id="plus" accept="image/*,video/*" multiple></label>
+  <label class="pick"><b class="minus">⚠️ 벌점</b><input type="file" id="minus" accept="image/*,video/*" multiple></label>
+  <button id="run" class="primary">🔍 분석 시작</button>
   <progress id="prog" value="0" max="1" hidden></progress>
   <div id="status"></div>
 </section>
 <details class="card">
-  <summary>어떻게 올리나요?</summary>
+  <summary>💡 어떻게 올리나요?</summary>
   <p><b>캡처 (가장 정확):</b> 페이지마다 표 전체가 보이게 한 장씩 찍어 모두 고르세요.</p>
   <p><b>영상:</b> 1페이지부터 순서대로 넘기며 녹화하세요.</p>
   <p class="sub">파일과 기록은 서버로 보내지 않고 이 기기에만 저장됩니다.</p>
@@ -309,11 +334,20 @@ function group(key) {
 
 function statList(title, entries) {
   const max = Math.max(1, ...entries.map(([, v]) => v.상점 + v.벌점));
-  return `<section><h2>${title}</h2>` + entries.map(([k, v]) => `<div class="item">
+  return `<section><h2>${title}</h2>` + entries.map(([k, v], n) => `<div class="item">
+    ${n < 3 ? `<div class="avatar medal">${['🥇', '🥈', '🥉'][n]}</div>`
+      : `<div class="avatar" style="background:hsl(${[...k].reduce((s, c) => s + c.charCodeAt(0), 0) % 360} 55% 55%)">${esc(k[0])}</div>`}<div>
     <div class="head"><b>${esc(k)}</b><span>${v.상점건 ? `<em class="plus">상 ${v.상점}점·${v.상점건}건</em>` : ''}
       ${v.벌점건 ? `<em class="minus">벌 ${v.벌점}점·${v.벌점건}건</em>` : ''}</span></div>
     <div class="track"><i style="width:${v.상점 / max * 100}%"></i><i style="width:${v.벌점 / max * 100}%"></i></div>
-  </div>`).join('') + '</section>';
+  </div></div>`).join('') + '</section>';
+}
+
+function monthChart(entries) {
+  const max = Math.max(1, ...entries.map(([, v]) => v.상점 + v.벌점));
+  return '<section><h2><span>📅</span>월별 흐름</h2><div class="months">' + entries.map(([k, v]) => `<div class="month">
+    <b>${v.상점 + v.벌점}</b><div class="col"><i style="height:${v.벌점 / max * 100}%"></i><i style="height:${v.상점 / max * 100}%"></i></div>
+    ${/^\d/.test(k) ? `${k.slice(2, 4)}.${k.slice(5)}` : '?'}</div>`).join('') + '</div></section>';
 }
 
 function render() {
@@ -324,12 +358,15 @@ function render() {
   const total = k => records.filter(r => r.kind === k).reduce((s, r) => s + (r.score || 0), 0);
   const unread = records.filter(r => r.score === null || !r.name).length;
   const open = $('rec')?.open || unread > 0; // 고치는 중에는 접히지 않게
-  $('out').innerHTML = `<section class="hero"><p class="sub">상벌점 총계</p>
-      <div class="big">${total('상점') - total('벌점')}점</div>
-      <div class="tiles"><div class="tile plus"><span>상점</span>${total('상점')}</div>
-      <div class="tile minus"><span>벌점</span>${total('벌점')}</div></div>
+  const sum = total('상점') + total('벌점');
+  const ratio = sum ? total('상점') / sum * 100 : 0;
+  const ring = sum ? `conic-gradient(var(--plus) ${ratio}%,var(--minus) 0)` : 'var(--line)';
+  $('out').innerHTML = `<section class="hero"><div class="donut" style="background:${ring}"><div>
+      <p class="sub">상벌점 총계</p><div class="big">${total('상점') - total('벌점')}점</div></div></div>
+      <div class="tiles"><div class="tile plus"><span>👍 상점</span>${total('상점')}</div>
+      <div class="tile minus"><span>⚠️ 벌점</span>${total('벌점')}</div></div>
       <p class="sub">스쿨줌 총계와 다르면 기록을 확인하세요.</p></section>` +
-    statList('부여자별', byTotal) + statList('월별', byMonth) +
+    statList('<span>🏆</span>많이 준 선생님', byTotal) + monthChart(byMonth) +
     `<details class="card" id="rec" ${open ? 'open' : ''}><summary>전체 기록 ${records.length}건${unread ? ` · 확인 필요 ${unread}건` : ''}</summary>
     <p class="sub">틀린 값은 눌러서 고치세요. 노란 칸은 못 읽은 값입니다.</p>` +
     records.map((r, i) => `<div class="rec"><b class="${r.kind === '상점' ? 'plus' : 'minus'}">${esc(r.kind)}</b>
