@@ -19,10 +19,12 @@
 </head>
 <body>
 <h1>상벌점 통계</h1>
-<p>상벌점 목록을 <b>맨 위에서부터 천천히 아래로</b> 스크롤하며 녹화하세요. 영상과 기록은 서버로 보내지 않고 이 기기의 브라우저에만 저장됩니다.</p>
+<p><b>가장 빠르고 정확한 방법:</b> 페이지(1, 2, 3…)마다 표 전체가 보이게 한 장씩 캡처해서 모두 고르세요.<br>
+영상은 1페이지부터 순서대로, 각 페이지를 천천히 끝까지 내리며 녹화하세요.<br>
+파일과 기록은 서버로 보내지 않고 이 기기에만 저장됩니다.</p>
 <section>
-  <p>상점 영상<br><input type="file" id="plus" accept="video/*"></p>
-  <p>벌점 영상<br><input type="file" id="minus" accept="video/*"></p>
+  <p>상점 (캡처 여러 장 또는 영상)<br><input type="file" id="plus" accept="image/*,video/*" multiple></p>
+  <p>벌점 (캡처 여러 장 또는 영상)<br><input type="file" id="minus" accept="image/*,video/*" multiple></p>
   <button id="run">분석 시작</button>
   <progress id="prog" value="0" max="1" hidden></progress>
   <div id="status"></div>
@@ -33,10 +35,9 @@
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <script id="logic">
-// ---- 글자에서 기록 뽑기 ----
+// ---- 날짜 읽기 ----
 const DATE = /(?:(20\d\d|\d\d)\s*[.\-\/년]\s*)?(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})\s*일?/;
 const pad = n => String(n).padStart(2, '0');
-const mid = b => (b.y0 + b.y1) / 2;
 
 function findDate(text) {
   const m = text.match(DATE);
@@ -45,44 +46,16 @@ function findDate(text) {
   return { value: y + pad(m[2]) + '-' + pad(m[3]), text: m[0] };
 }
 
-// lines: 전체 화면 인식 결과, nums: 왼쪽 점수 칸 인식 결과
-function parseFrame(lines, nums, width) {
-  const anchors = [];
-  for (const l of lines) {
-    const d = findDate(l.text);
-    if (d) anchors.push({ y: mid(l.bbox), date: d.value, dateText: d.text });
-  }
-  anchors.sort((a, b) => a.y - b.y);
-  const gaps = anchors.slice(1).map((a, i) => a.y - anchors[i].y).sort((a, b) => a - b);
-  const row = gaps.length ? gaps[Math.floor(gaps.length / 2)] : width * 0.18;
-  return anchors.map(a => {
-    const near = b => Math.abs(mid(b) - a.y) < row * 0.5;
-    let name = '';
-    let best = Infinity;
-    for (const l of lines) {
-      if (!near(l.bbox)) continue;
-      const words = (l.words || [l]).filter(w => (w.bbox.x0 + w.bbox.x1) / 2 > width * 0.5);
-      // 이름이 "홍 길 동"처럼 띄어져 인식되는 경우가 있어 붙여서 찾는다
-      const text = words.map(w => w.text).join('').replace(a.dateText.replace(/\s/g, ''), ' ')
-        .replace(/선생님|교사|부여자|[월화수목금토일]요일/g, ' ');
-      const m = text.match(/[가-힣]{2,4}/);
-      const dist = Math.abs(mid(l.bbox) - a.y);
-      if (m && dist < best) { name = m[0]; best = dist; }
-    }
-    const n = nums.filter(w => near(w.bbox) && /\d/.test(w.text))
-      .sort((p, q) => Math.abs(mid(p.bbox) - a.y) - Math.abs(mid(q.bbox) - a.y))[0];
-    const score = n ? Math.abs(parseInt(n.text.replace(/[^\d]/g, ''), 10)) : null;
-    return { y: a.y, date: a.date, name, score };
-  });
-}
-
 // ---- 겹치는 화면 합치기 (같은 날 같은 선생님의 여러 건은 유지) ----
-const same = (a, b) => (a.date === b.date) + (a.name === b.name) + (a.score === b.score) >= 2;
+// 날짜와 부여자가 같아야 같은 줄로 본다 (다른 페이지의 비슷한 줄이 합쳐지지 않게)
+const same = (a, b) => a.date === b.date && a.name === b.name &&
+  (a.score === b.score || a.score === null || b.score === null);
 
 function createMerger() {
   const items = [];
   let prev = [], gapsFound = 0;
   return {
+    newPage() { prev = []; },
     add(frame) {
       if (!frame.length) return;
       let pick = null;
@@ -127,78 +100,134 @@ const $ = id => document.getElementById(id);
 let records = [];
 const STORE = 'school_point.records';
 
+// 스쿨줌 상벌내역 표의 열 위치 (화면 너비에 대한 비율)
+const COL = { score: [0.038, 0.128], name: [0.69, 0.828], date: [0.828, 0.972] };
+
+// 표의 한 부분을 잘라 2배로 키운다
+function cut(src, [x0, x1], top, height) {
+  const w = src.width * (x1 - x0);
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * 2) + 40; c.height = Math.round(height * 2) + 40;
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+  x.filter = 'grayscale(1) contrast(1.4)';
+  x.drawImage(src, src.width * x0, top, w, height, 20, 20, c.width - 40, c.height - 40);
+  return c;
+}
+
+// 날짜 칸에서 줄 위치를 찾고, 같은 높이의 점수 칸과 부여자 칸만 읽는다
+async function readScreen(src, w) {
+  const lines = (await w.date.recognize(cut(src, COL.date, 0, src.height))).data.lines;
+  const rows = [];
+  for (const line of lines) {
+    const d = findDate(line.text);
+    if (!d || !d.value.startsWith('20')) continue;
+    const y = ((line.bbox.y0 + line.bbox.y1) / 2 - 20) / 2;
+    const h = src.width * 0.064;
+    const name = (await w.name.recognize(cut(src, COL.name, y - h / 2, h))).data.text.replace(/[^가-힣]/g, '');
+    const num = (await w.score.recognize(cut(src, COL.score, y - h / 2, h))).data.text.replace(/\D/g, '');
+    rows.push({ y, date: d.value, name, score: num ? +num : null });
+  }
+  $('raw').textContent += rows.map(r => `${r.score ?? '?'} | ${r.name} | ${r.date}`).join('\n') + '\n---\n';
+  return rows;
+}
+
 const once = (el, ev) => new Promise((ok, no) => {
   el.addEventListener(ev, ok, { once: true });
-  el.addEventListener('error', () => no(new Error('영상을 열 수 없습니다.')), { once: true });
+  el.addEventListener('error', () => no(new Error('파일을 열 수 없습니다.')), { once: true });
 });
 
-async function readVideo(file, kind, workers) {
+function toCanvas(el, width, height) {
+  const c = document.createElement('canvas');
+  const scale = Math.min(1, 1080 / width);
+  c.width = Math.round(width * scale); c.height = Math.round(height * scale);
+  c.getContext('2d').drawImage(el, 0, 0, c.width, c.height);
+  return c;
+}
+
+async function readImage(file, w, merger) {
+  const img = new Image();
+  const url = URL.createObjectURL(file);
+  const loaded = once(img, 'load');
+  img.src = url;
+  await loaded;
+  merger.newPage(); // 캡처 한 장 = 한 페이지
+  merger.add(await readScreen(toCanvas(img, img.naturalWidth, img.naturalHeight), w));
+  URL.revokeObjectURL(url);
+}
+
+async function readVideo(file, w, merger) {
   const video = document.createElement('video');
   video.muted = true; video.playsInline = true; video.preload = 'auto';
   const url = URL.createObjectURL(file);
+  const loaded = once(video, 'loadeddata');
   video.src = url;
-  await once(video, 'loadeddata');
-  const canvas = document.createElement('canvas');
-  const scale = Math.min(2, 1080 / video.videoWidth);
-  canvas.width = video.videoWidth * scale; canvas.height = video.videoHeight * scale;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  await loaded;
   const small = document.createElement('canvas'); small.width = 90; small.height = 160;
   const sctx = small.getContext('2d', { willReadFrequently: true });
-  const merger = createMerger();
   let last = null;
-  const STEP = 0.4;
-  for (let t = 0; t < video.duration; t += STEP) {
+  merger.newPage();
+  for (let t = 0; t < video.duration; t += 0.4) {
     const seeked = once(video, 'seeked');
     video.currentTime = t + 0.01;
     await seeked;
     $('prog').value = t / video.duration;
     sctx.drawImage(video, 0, 0, 90, 160);
     const px = sctx.getImageData(0, 0, 90, 160).data;
-    // 멈춰 있는 화면은 건너뛴다
-    if (last) {
-      let changed = 0;
-      for (let i = 0; i < px.length; i += 4) if (Math.abs(px[i] - last[i]) > 30) changed++;
-      if (changed < 20) continue;
+    let light = 0, changed = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      light += px[i + 1];
+      if (last && Math.abs(px[i] - last[i]) > 30) changed++;
     }
+    // 화면이 어두워지면 "처리 중" 창: 페이지를 넘긴 것으로 본다
+    if (light / (px.length / 4) < 160) { merger.newPage(); last = null; continue; }
+    if (last && changed < 20) continue; // 멈춰 있는 화면은 건너뛴다
     last = px;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const all = (await workers.text.recognize(canvas)).data;
-    const left = (await workers.num.recognize(canvas, {
-      rectangle: { left: 0, top: 0, width: Math.round(canvas.width * 0.25), height: canvas.height }
-    })).data;
-    $('raw').textContent += `--- ${kind} ${t.toFixed(1)}초\n${all.text}\n[점수칸] ${left.words.map(w => w.text).join(' ')}\n`;
-    merger.add(parseFrame(all.lines, left.words, canvas.width));
+    merger.add(await readScreen(toCanvas(video, video.videoWidth, video.videoHeight), w));
   }
   URL.revokeObjectURL(url);
-  const r = merger.result();
-  return { gapsFound: r.gapsFound, rows: r.rows.map(x => ({ ...x, kind })) };
 }
 
 $('run').onclick = async () => {
-  const jobs = [['상점', $('plus').files[0]], ['벌점', $('minus').files[0]]].filter(j => j[1]);
-  if (!jobs.length) { $('status').textContent = '영상을 먼저 골라 주세요.'; return; }
-  $('run').disabled = true; $('prog').hidden = false; $('raw').textContent = ''; 
-  const workers = {};
+  const jobs = [['상점', [...$('plus').files]], ['벌점', [...$('minus').files]]].filter(j => j[1].length);
+  if (!jobs.length) { $('status').textContent = '파일을 먼저 골라 주세요.'; return; }
+  $('run').disabled = true; $('prog').hidden = false; $('prog').value = 0; $('raw').textContent = '';
+  const w = {};
+  let lock;
+  try { lock = await navigator.wakeLock?.request('screen'); } catch {}
   try {
     $('status').textContent = '글자 인식 준비 중 (처음에는 인터넷이 필요합니다)';
-    workers.text = await Tesseract.createWorker(['kor', 'eng']);
-    workers.num = await Tesseract.createWorker('eng');
-    await workers.num.setParameters({ tessedit_char_whitelist: '0123456789+-점', tessedit_pageseg_mode: '11' });
+    const make = async (key, lang, params) => {
+      w[key] = await Tesseract.createWorker(lang);
+      await w[key].setParameters(params);
+    };
+    await make('date', 'eng', { tessedit_char_whitelist: '0123456789-', tessedit_pageseg_mode: '6' });
+    await make('score', 'eng', { tessedit_char_whitelist: '0123456789', tessedit_pageseg_mode: '7' });
+    await make('name', 'kor', { tessedit_pageseg_mode: '7' });
     const found = [];
     let gaps = 0;
-    for (const [kind, file] of jobs) {
-      $('status').textContent = kind + ' 영상 분석 중. 화면을 켜 두세요.';
-      const r = await readVideo(file, kind, workers);
-      found.push(...r.rows); gaps += r.gapsFound;
+    for (const [kind, files] of jobs) {
+      const merger = createMerger();
+      for (const [i, file] of files.entries()) {
+        $('status').textContent = `${kind} ${i + 1}/${files.length} 분석 중. 다른 앱으로 넘어가지 말고 이 화면을 켜 두세요.`;
+        if (file.type.startsWith('image/')) {
+          $('prog').value = i / files.length;
+          await readImage(file, w, merger);
+        } else await readVideo(file, w, merger);
+      }
+      const r = merger.result();
+      found.push(...r.rows.map(x => ({ ...x, kind }))); gaps += r.gapsFound;
     }
     records = records.filter(r => !jobs.some(j => j[0] === r.kind)).concat(found);
-    $('status').textContent = `${found.length}건을 찾았습니다.` +
-      (gaps ? ` 화면이 이어지지 않은 곳이 ${gaps}번 있어 누락이나 중복이 있을 수 있습니다. 더 천천히 녹화해 보세요.` : '');
+    const sum = jobs.map(([k]) => `${k} ${found.filter(r => r.kind === k).reduce((s, r) => s + (r.score || 0), 0)}점`).join(', ');
     render();
+    $('status').textContent = `${found.length}건을 찾았습니다 (${sum}). 스쿨줌의 총계와 비교해 보세요.` +
+      (gaps ? ` 화면이 이어지지 않은 곳이 ${gaps}번 있었습니다.` : '');
   } catch (e) {
     $('status').textContent = '실패: ' + (e.message || e);
   } finally {
-    workers.text?.terminate(); workers.num?.terminate();
+    Object.values(w).forEach(x => x.terminate());
+    lock?.release();
     $('run').disabled = false; $('prog').hidden = true;
   }
 };
