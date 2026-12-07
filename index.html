@@ -115,6 +115,36 @@ function cut(src, [x0, x1], top, height) {
   return c;
 }
 
+// 점수는 글자 부분만 잘라 크게 만든 뒤 읽는다 (작은 숫자 하나는 놓치기 쉽다)
+function glyph(cell) {
+  const { width, height } = cell;
+  const px = cell.getContext('2d').getImageData(0, 0, width, height).data;
+  let x0 = width, y0 = height, x1 = -1, y1 = -1;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    if (px[(y * width + x) * 4] > 180) continue;
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  if (x1 < 0) return null;
+  const w = x1 - x0 + 1, h = y1 - y0 + 1;
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * 48 / h) + 48; c.height = 96;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(cell, x0, y0, w, h, 24, 24, c.width - 48, 48);
+  return { image: c, ratio: w / h };
+}
+
+async function readScore(cell, worker) {
+  const g = glyph(cell);
+  if (!g) return null;
+  for (const mode of ['7', '10']) { // 한 줄로 읽고, 안 되면 한 글자로 다시
+    await worker.setParameters({ tessedit_pageseg_mode: mode });
+    const num = (await worker.recognize(g.image)).data.text.replace(/\D/g, '');
+    if (num) return +num;
+  }
+  return g.ratio < 0.5 ? 1 : null; // 폭이 아주 좁은 글자는 1
+}
+
 // 날짜 칸에서 줄 위치를 찾고, 같은 높이의 점수 칸과 부여자 칸만 읽는다
 async function readScreen(src, w) {
   const lines = (await w.date.recognize(cut(src, COL.date, 0, src.height))).data.lines;
@@ -125,8 +155,8 @@ async function readScreen(src, w) {
     const y = ((line.bbox.y0 + line.bbox.y1) / 2 - 20) / 2;
     const h = src.width * 0.064;
     const name = (await w.name.recognize(cut(src, COL.name, y - h / 2, h))).data.text.replace(/[^가-힣]/g, '');
-    const num = (await w.score.recognize(cut(src, COL.score, y - h / 2, h))).data.text.replace(/\D/g, '');
-    rows.push({ y, date: d.value, name, score: num ? +num : null });
+    const score = await readScore(cut(src, COL.score, y - h / 2, h), w.score);
+    rows.push({ y, date: d.value, name, score });
   }
   $('raw').textContent += rows.map(r => `${r.score ?? '?'} | ${r.name} | ${r.date}`).join('\n') + '\n---\n';
   return rows;
