@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>상벌점 통계</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:640px;margin:auto;padding:16px;line-height:1.5}
+  section{border:1px solid #8884;border-radius:12px;padding:12px;margin:12px 0}
+  button{font-size:16px;padding:10px 16px;border-radius:8px;border:1px solid #8888}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  td,th{border-bottom:1px solid #8884;padding:4px;text-align:left}
+  input[type=text],input[type=number]{width:100%;box-sizing:border-box}
+  .bad{background:#fc03}
+  .bar{height:8px;background:#58a;border-radius:4px}
+  progress{width:100%}
+  @media (prefers-color-scheme:dark){body{background:#111;color:#eee}}
+</style>
+</head>
+<body>
+<h1>상벌점 통계</h1>
+<p>상벌점 목록을 <b>맨 위에서부터 천천히 아래로</b> 스크롤하며 녹화하세요. 영상과 기록은 서버로 보내지 않고 이 기기의 브라우저에만 저장됩니다.</p>
+<section>
+  <p>상점 영상<br><input type="file" id="plus" accept="video/*"></p>
+  <p>벌점 영상<br><input type="file" id="minus" accept="video/*"></p>
+  <button id="run">분석 시작</button>
+  <progress id="prog" value="0" max="1" hidden></progress>
+  <div id="status"></div>
+</section>
+<div id="out"></div>
+<p><button id="wipe">내 기록 모두 삭제</button></p>
+<details><summary>인식한 원문 (문제가 있을 때 확인)</summary><pre id="raw" style="white-space:pre-wrap"></pre></details>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script id="logic">
+// ---- 글자에서 기록 뽑기 ----
+const DATE = /(?:(20\d\d|\d\d)\s*[.\-\/년]\s*)?(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})\s*일?/;
+const pad = n => String(n).padStart(2, '0');
+const mid = b => (b.y0 + b.y1) / 2;
+
+function findDate(text) {
+  const m = text.match(DATE);
+  if (!m || +m[2] < 1 || +m[2] > 12 || +m[3] < 1 || +m[3] > 31) return null;
+  const y = m[1] ? (m[1].length === 2 ? '20' + m[1] : m[1]) + '-' : '';
+  return { value: y + pad(m[2]) + '-' + pad(m[3]), text: m[0] };
+}
+
+// lines: 전체 화면 인식 결과, nums: 왼쪽 점수 칸 인식 결과
+function parseFrame(lines, nums, width) {
+  const anchors = [];
+  for (const l of lines) {
+    const d = findDate(l.text);
+    if (d) anchors.push({ y: mid(l.bbox), date: d.value, dateText: d.text });
+  }
+  anchors.sort((a, b) => a.y - b.y);
+  const gaps = anchors.slice(1).map((a, i) => a.y - anchors[i].y).sort((a, b) => a - b);
+  const row = gaps.length ? gaps[Math.floor(gaps.length / 2)] : width * 0.18;
+  return anchors.map(a => {
+    const near = b => Math.abs(mid(b) - a.y) < row * 0.5;
+    let name = '';
+    let best = Infinity;
+    for (const l of lines) {
+      if (!near(l.bbox)) continue;
+      const words = (l.words || [l]).filter(w => (w.bbox.x0 + w.bbox.x1) / 2 > width * 0.5);
+      // 이름이 "홍 길 동"처럼 띄어져 인식되는 경우가 있어 붙여서 찾는다
+      const text = words.map(w => w.text).join('').replace(a.dateText.replace(/\s/g, ''), ' ')
+        .replace(/선생님|교사|부여자|[월화수목금토일]요일/g, ' ');
+      const m = text.match(/[가-힣]{2,4}/);
+      const dist = Math.abs(mid(l.bbox) - a.y);
+      if (m && dist < best) { name = m[0]; best = dist; }
+    }
+    const n = nums.filter(w => near(w.bbox) && /\d/.test(w.text))
+      .sort((p, q) => Math.abs(mid(p.bbox) - a.y) - Math.abs(mid(q.bbox) - a.y))[0];
+    const score = n ? Math.abs(parseInt(n.text.replace(/[^\d]/g, ''), 10)) : null;
+    return { y: a.y, date: a.date, name, score };
+  });
+}
+
+// ---- 겹치는 화면 합치기 (같은 날 같은 선생님의 여러 건은 유지) ----
+const same = (a, b) => (a.date === b.date) + (a.name === b.name) + (a.score === b.score) >= 2;
+
+function createMerger() {
+  const items = [];
+  let prev = [], gapsFound = 0;
+  return {
+    add(frame) {
+      if (!frame.length) return;
+      let pick = null;
+      for (let i = 0; i < prev.length; i++) for (let j = 0; j < frame.length; j++) {
+        if (!same(prev[i], frame[j])) continue;
+        const shift = i - j;               // frame[j] == prev[j + shift]
+        const dy = prev[i].y - frame[j].y; // 스크롤한 거리
+        let hit = 0, total = 0;
+        for (let k = 0; k < frame.length; k++) {
+          const p = prev[k + shift];
+          if (!p) continue;
+          total++; if (same(p, frame[k])) hit++;
+        }
+        // 아래로만 스크롤하므로 거꾸로 움직인 해석은 불리하게 본다
+        const cost = dy >= 0 ? dy : -dy * 4;
+        if (hit / total >= 0.6 && (!pick || cost < pick.cost)) pick = { shift, cost };
+      }
+      if (!pick && prev.length) gapsFound++;
+      prev = frame.map((r, k) => {
+        const p = pick && prev[k + pick.shift];
+        const id = p ? p.id : items.push({ date: [], name: [], score: [] }) - 1;
+        for (const f of ['date', 'name', 'score'])
+          if (r[f] !== '' && r[f] !== null) items[id][f].push(r[f]);
+        return { ...r, id };
+      });
+    },
+    result() {
+      // 여러 화면에서 가장 많이 읽힌 값을 채택
+      const vote = a => a.length
+        ? a.reduce((best, v) => a.filter(x => x === v).length > a.filter(x => x === best).length ? v : best)
+        : null;
+      return {
+        gapsFound,
+        rows: items.map(i => ({ date: vote(i.date), name: vote(i.name) || '', score: vote(i.score) }))
+      };
+    }
+  };
+}
+</script>
+<script>
+const $ = id => document.getElementById(id);
+let records = [];
+const STORE = 'school_point.records';
+
+const once = (el, ev) => new Promise((ok, no) => {
+  el.addEventListener(ev, ok, { once: true });
+  el.addEventListener('error', () => no(new Error('영상을 열 수 없습니다.')), { once: true });
+});
+
+async function readVideo(file, kind, workers) {
+  const video = document.createElement('video');
+  video.muted = true; video.playsInline = true; video.preload = 'auto';
+  const url = URL.createObjectURL(file);
+  video.src = url;
+  await once(video, 'loadeddata');
+  const canvas = document.createElement('canvas');
+  const scale = Math.min(2, 1080 / video.videoWidth);
+  canvas.width = video.videoWidth * scale; canvas.height = video.videoHeight * scale;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const small = document.createElement('canvas'); small.width = 90; small.height = 160;
+  const sctx = small.getContext('2d', { willReadFrequently: true });
+  const merger = createMerger();
+  let last = null;
+  const STEP = 0.4;
+  for (let t = 0; t < video.duration; t += STEP) {
+    const seeked = once(video, 'seeked');
+    video.currentTime = t + 0.01;
+    await seeked;
+    $('prog').value = t / video.duration;
+    sctx.drawImage(video, 0, 0, 90, 160);
+    const px = sctx.getImageData(0, 0, 90, 160).data;
+    // 멈춰 있는 화면은 건너뛴다
+    if (last) {
+      let changed = 0;
+      for (let i = 0; i < px.length; i += 4) if (Math.abs(px[i] - last[i]) > 30) changed++;
+      if (changed < 20) continue;
+    }
+    last = px;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const all = (await workers.text.recognize(canvas)).data;
+    const left = (await workers.num.recognize(canvas, {
+      rectangle: { left: 0, top: 0, width: Math.round(canvas.width * 0.25), height: canvas.height }
+    })).data;
+    $('raw').textContent += `--- ${kind} ${t.toFixed(1)}초\n${all.text}\n[점수칸] ${left.words.map(w => w.text).join(' ')}\n`;
+    merger.add(parseFrame(all.lines, left.words, canvas.width));
+  }
+  URL.revokeObjectURL(url);
+  const r = merger.result();
+  return { gapsFound: r.gapsFound, rows: r.rows.map(x => ({ ...x, kind })) };
+}
+
+$('run').onclick = async () => {
+  const jobs = [['상점', $('plus').files[0]], ['벌점', $('minus').files[0]]].filter(j => j[1]);
+  if (!jobs.length) { $('status').textContent = '영상을 먼저 골라 주세요.'; return; }
+  $('run').disabled = true; $('prog').hidden = false; $('raw').textContent = ''; 
+  const workers = {};
+  try {
+    $('status').textContent = '글자 인식 준비 중 (처음에는 인터넷이 필요합니다)';
+    workers.text = await Tesseract.createWorker(['kor', 'eng']);
+    workers.num = await Tesseract.createWorker('eng');
+    await workers.num.setParameters({ tessedit_char_whitelist: '0123456789+-점', tessedit_pageseg_mode: '11' });
+    const found = [];
+    let gaps = 0;
+    for (const [kind, file] of jobs) {
+      $('status').textContent = kind + ' 영상 분석 중. 화면을 켜 두세요.';
+      const r = await readVideo(file, kind, workers);
+      found.push(...r.rows); gaps += r.gapsFound;
+    }
+    records = records.filter(r => !jobs.some(j => j[0] === r.kind)).concat(found);
+    $('status').textContent = `${found.length}건을 찾았습니다.` +
+      (gaps ? ` 화면이 이어지지 않은 곳이 ${gaps}번 있어 누락이나 중복이 있을 수 있습니다. 더 천천히 녹화해 보세요.` : '');
+    render();
+  } catch (e) {
+    $('status').textContent = '실패: ' + (e.message || e);
+  } finally {
+    workers.text?.terminate(); workers.num?.terminate();
+    $('run').disabled = false; $('prog').hidden = true;
+  }
+};
+
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function group(key) {
+  const map = {};
+  for (const r of records) {
+    const k = key(r);
+    map[k] ??= { 상점: 0, 벌점: 0, 상점건: 0, 벌점건: 0 };
+    map[k][r.kind] += r.score || 0; map[k][r.kind + '건']++;
+  }
+  return Object.entries(map);
+}
+
+function statTable(title, entries) {
+  const max = Math.max(1, ...entries.map(([, v]) => v.상점 + v.벌점));
+  return `<section><h2>${title}</h2><table><tr><th></th><th>상점</th><th>벌점</th></tr>` +
+    entries.map(([k, v]) => `<tr><td>${esc(k)}<div class="bar" style="width:${(v.상점 + v.벌점) / max * 100}%"></div></td>
+      <td>${v.상점}점 (${v.상점건}건)</td><td>${v.벌점}점 (${v.벌점건}건)</td></tr>`).join('') + '</table></section>';
+}
+
+function render() {
+  try { localStorage.setItem(STORE, JSON.stringify(records)); }
+  catch { $('status').textContent = '이 브라우저에는 저장할 수 없습니다. 파일로 저장해 두세요.'; }
+  const byTotal = group(r => r.name || '(이름 못 읽음)').sort((a, b) => (b[1].상점 + b[1].벌점) - (a[1].상점 + a[1].벌점));
+  const byMonth = group(r => r.date ? r.date.slice(0, -3) : '(날짜 없음)').sort();
+  $('out').innerHTML = statTable('부여자별', byTotal) + statTable('월별', byMonth) +
+    `<section><h2>전체 기록</h2><p>틀린 값은 눌러서 고치세요. 노란 칸은 못 읽은 값입니다.</p>
+    <table><tr><th>구분</th><th>점수</th><th>부여자</th><th>날짜</th><th></th></tr>` +
+    records.map((r, i) => `<tr><td>${r.kind}</td>
+      <td class="${r.score === null ? 'bad' : ''}"><input type="number" data-i="${i}" data-f="score" value="${r.score ?? ''}"></td>
+      <td class="${r.name ? '' : 'bad'}"><input type="text" data-i="${i}" data-f="name" value="${esc(r.name)}"></td>
+      <td><input type="text" data-i="${i}" data-f="date" value="${esc(r.date)}"></td>
+      <td><button data-del="${i}">삭제</button></td></tr>`).join('') +
+    '</table><p><button id="csv">엑셀용 파일 저장</button></p></section>';
+  $('csv').onclick = () => {
+    const cell = v => '"' + String(v ?? '').replace(/^[=+\-@]/, "'$&").replace(/"/g, '""') + '"';
+    const text = '﻿' + [['구분', '점수', '부여자', '날짜'], ...records.map(r => [r.kind, r.score, r.name, r.date])]
+      .map(row => row.map(cell).join(',')).join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
+    a.download = '상벌점.csv'; a.click();
+  };
+}
+
+$('wipe').onclick = () => {
+  if (!confirm('저장한 기록을 모두 삭제할까요?')) return;
+  records = []; localStorage.removeItem(STORE); $('out').innerHTML = ''; $('status').textContent = '모두 삭제했습니다.';
+};
+try { records = JSON.parse(localStorage.getItem(STORE)) || []; } catch {}
+if (records.length) render();
+
+$('out').addEventListener('change', e => {
+  const { i, f } = e.target.dataset;
+  if (f === undefined) return;
+  records[i][f] = f === 'score' ? (e.target.value === '' ? null : Math.abs(+e.target.value)) : e.target.value.trim();
+  render();
+});
+$('out').addEventListener('click', e => {
+  if (e.target.dataset.del === undefined) return;
+  records.splice(+e.target.dataset.del, 1);
+  render();
+});
+</script>
+</body>
+</html>
