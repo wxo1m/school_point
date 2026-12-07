@@ -256,7 +256,10 @@ function render() {
   catch { $('status').textContent = '이 브라우저에는 저장할 수 없습니다. 파일로 저장해 두세요.'; }
   const byTotal = group(r => r.name || '(이름 못 읽음)').sort((a, b) => (b[1].상점 + b[1].벌점) - (a[1].상점 + a[1].벌점));
   const byMonth = group(r => r.date ? r.date.slice(0, -3) : '(날짜 없음)').sort();
-  $('out').innerHTML = statTable('부여자별', byTotal) + statTable('월별', byMonth) +
+  const total = k => records.filter(r => r.kind === k).reduce((s, r) => s + (r.score || 0), 0);
+  $('out').innerHTML = `<section><h2>총계 ${total('상점') - total('벌점')}점</h2>
+    <p>상점 ${total('상점')}점 − 벌점 ${total('벌점')}점. 스쿨줌의 "상벌점 총계"와 다르면 빠졌거나 틀린 기록이 있습니다.</p></section>` +
+    statTable('부여자별', byTotal) + statTable('월별', byMonth) +
     `<section><h2>전체 기록</h2><p>틀린 값은 눌러서 고치세요. 노란 칸은 못 읽은 값입니다.</p>
     <table><tr><th>구분</th><th>점수</th><th>부여자</th><th>날짜</th><th></th></tr>` +
     records.map((r, i) => `<tr><td>${r.kind}</td>
